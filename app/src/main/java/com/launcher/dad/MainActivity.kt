@@ -14,7 +14,7 @@ import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,33 +61,93 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DragAndDropScreen(modifier: Modifier = Modifier) {
-    var isItemInTopContainer by remember { mutableStateOf(true) }
+    // В каком контейнере иконка: 0 — верхний, 1 — нижний
+    var currentContainer by remember { mutableIntStateOf(0) }
+
+    // Индекс ячейки внутри контейнера (всего в сетке 3x3 будет 9 ячеек, от 0 до 8)
+    var currentCellIndex by remember { mutableIntStateOf(0) }
+
+    // Состояния подсветки для каждого контейнера
+    var isTopTargetActive by remember { mutableStateOf(false) }
     var isBottomTargetActive by remember { mutableStateOf(false) }
 
-    val bottomBgColor by animateColorAsState(
-        targetValue = if (isBottomTargetActive) Color.LightGray.copy(alpha = 0.5f) else Color.Transparent,
-        label = "BgAnimation"
+    // Анимация цвета фона для верхнего и нижнего контейнеров
+    val topBgColor by animateColorAsState(
+        targetValue = if (isTopTargetActive) Color.LightGray.copy(alpha = 0.5f) else Color.White,
+        label = "TopBgAnim"
     )
+    val bottomBgColor by animateColorAsState(
+        targetValue = if (isBottomTargetActive) Color.LightGray.copy(alpha = 0.5f) else Color.White,
+        label = "BottomBgAnim"
+    )
+
+    // Функция создания таргета для контейнера
+    @Composable
+    fun rememberDndTarget(
+        containerId: Int,
+        onActiveChanged: (Boolean) -> Unit
+    ): DragAndDropTarget {
+        return remember {
+            object : DragAndDropTarget {
+                override fun onStarted(event: DragAndDropEvent) {}
+                override fun onEntered(event: DragAndDropEvent) { onActiveChanged(true) }
+                override fun onExited(event: DragAndDropEvent) { onActiveChanged(false) }
+                override fun onEnded(event: DragAndDropEvent) { onActiveChanged(false) }
+
+                override fun onDrop(event: DragAndDropEvent): Boolean {
+                    if (currentContainer == containerId) {
+                        // Если бросили в тот же контейнер — меняем ячейку (например, с 0 на 8 или обратно)
+                        currentCellIndex = if (currentCellIndex == 0) 8 else 0
+                    } else {
+                        // Если перетянули в другой контейнер — меняем контейнер и сбрасываем в начальную ячейку
+                        currentContainer = containerId
+                        currentCellIndex = 0
+                    }
+                    onActiveChanged(false)
+                    return true
+                }
+            }
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
 
-        // --- Upper Container ---
+        // --- Upper Container (ID = 0) ---
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Color.White)
+                .background(topBgColor)
+                .dragAndDropTarget(
+                    shouldStartDragAndDrop = { event ->
+                        event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
+                    },
+                    target = rememberDndTarget(containerId = 0) { active -> isTopTargetActive = active }
+                )
         ) {
-            if (isItemInTopContainer) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp) // Исправлено здесь
-                ) {
-                    item {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Grid 3x3
+                items(9) { index ->
+                    if (currentContainer == 0 && currentCellIndex == index) {
                         DraggableSettingsIcon(onDragStarted = {})
+                    } else {
+                        Box(modifier = Modifier.size(50.dp))
                     }
                 }
+            }
+            if (currentContainer != 0) {
+                Text(
+                    text = "Перетащи сюда",
+                    color = Color.Gray,
+                    fontSize = 14.sp,
+                    modifier = Modifier.align(Alignment.Center)
+                )
             }
         }
 
@@ -97,31 +158,7 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
                 .background(Color.Gray)
         )
 
-        // --- Down Container (Target) ---
-        val dndTarget = remember {
-            object : DragAndDropTarget {
-                override fun onStarted(event: DragAndDropEvent) {}
-
-                override fun onEntered(event: DragAndDropEvent) {
-                    isBottomTargetActive = true
-                }
-
-                override fun onExited(event: DragAndDropEvent) {
-                    isBottomTargetActive = false
-                }
-
-                override fun onDrop(event: DragAndDropEvent): Boolean {
-                    isItemInTopContainer = false
-                    isBottomTargetActive = false
-                    return true
-                }
-
-                override fun onEnded(event: DragAndDropEvent) {
-                    isBottomTargetActive = false
-                }
-            }
-        }
-
+        // --- Down container (ID = 1) ---
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -131,26 +168,32 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
                     shouldStartDragAndDrop = { event ->
                         event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
                     },
-                    target = dndTarget
+                    target = rememberDndTarget(containerId = 1) { active -> isBottomTargetActive = active }
                 )
         ) {
-            if (!isItemInTopContainer) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp) // Исправлено здесь
-                ) {
-                    item {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Grid 3x3
+                items(9) { index ->
+                    if (currentContainer == 1 && currentCellIndex == index) {
                         DraggableSettingsIcon(onDragStarted = {})
+                    } else {
+                        Box(modifier = Modifier.size(50.dp))
                     }
                 }
-            } else {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(text = "Перетащи сюда", color = Color.Gray, fontSize = 14.sp)
-                }
+            }
+            if (currentContainer != 1) {
+                Text(
+                    text = "Перетащи сюда",
+                    color = Color.Gray,
+                    fontSize = 14.sp,
+                    modifier = Modifier.align(Alignment.Center)
+                )
             }
         }
     }
@@ -162,19 +205,19 @@ fun DraggableSettingsIcon(
     onDragStarted: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    Column (
         modifier = modifier
             .background(Color.White, shape = RoundedCornerShape(8.dp))
             .padding(8.dp)
-            .dragAndDropSource { offset ->
+            .dragAndDropSource { _ ->
                 onDragStarted()
                 DragAndDropTransferData(
                     clipData = ClipData.newPlainText("action", "settings"),
                     flags = 0
                 )
             },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Icon(
             imageVector = Icons.Default.Settings,
