@@ -9,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +34,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,50 +61,43 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DragAndDropScreen(modifier: Modifier = Modifier) {
-    // В каком контейнере иконка: 0 — верхний, 1 — нижний
+    // Current container index: 0 for Top, 1 for Bottom
     var currentContainer by remember { mutableIntStateOf(0) }
-
-    // Индекс ячейки внутри контейнера (всего в сетке 3x3 будет 9 ячеек, от 0 до 8)
+    // Current grid cell index (0 to 8)
     var currentCellIndex by remember { mutableIntStateOf(0) }
 
-    // Состояния подсветки для каждого контейнера
-    var isTopTargetActive by remember { mutableStateOf(false) }
-    var isBottomTargetActive by remember { mutableStateOf(false) }
+    // Stores the index of the cell currently being hovered over (-1 if none)
+    var hoveredTopCellIndex by remember { mutableIntStateOf(-1) }
+    var hoveredBottomCellIndex by remember { mutableIntStateOf(-1) }
 
-    // Анимация цвета фона для верхнего и нижнего контейнеров
-    val topBgColor by animateColorAsState(
-        targetValue = if (isTopTargetActive) Color.LightGray.copy(alpha = 0.5f) else Color.White,
-        label = "TopBgAnim"
-    )
-    val bottomBgColor by animateColorAsState(
-        targetValue = if (isBottomTargetActive) Color.LightGray.copy(alpha = 0.5f) else Color.White,
-        label = "BottomBgAnim"
-    )
-
-    // Функция создания таргета для контейнера
+    // Factory function to create a unique DragAndDropTarget for each specific cell
     @Composable
-    fun rememberDndTarget(
+    fun rememberCellDndTarget(
         containerId: Int,
-        onActiveChanged: (Boolean) -> Unit
+        cellIndex: Int,
+        onHoverChanged: (Int) -> Unit
     ): DragAndDropTarget {
-        return remember {
+        return remember(containerId, cellIndex) {
             object : DragAndDropTarget {
                 override fun onStarted(event: DragAndDropEvent) {}
-                override fun onEntered(event: DragAndDropEvent) { onActiveChanged(true) }
-                override fun onExited(event: DragAndDropEvent) { onActiveChanged(false) }
-                override fun onEnded(event: DragAndDropEvent) { onActiveChanged(false) }
+
+                override fun onEntered(event: DragAndDropEvent) {
+                    onHoverChanged(cellIndex) // Highlight this specific cell
+                }
+
+                override fun onExited(event: DragAndDropEvent) {
+                    onHoverChanged(-1) // Clear highlight when leaving the cell area
+                }
 
                 override fun onDrop(event: DragAndDropEvent): Boolean {
-                    if (currentContainer == containerId) {
-                        // Если бросили в тот же контейнер — меняем ячейку (например, с 0 на 8 или обратно)
-                        currentCellIndex = if (currentCellIndex == 0) 8 else 0
-                    } else {
-                        // Если перетянули в другой контейнер — меняем контейнер и сбрасываем в начальную ячейку
-                        currentContainer = containerId
-                        currentCellIndex = 0
-                    }
-                    onActiveChanged(false)
+                    currentContainer = containerId
+                    currentCellIndex = cellIndex
+                    onHoverChanged(-1)
                     return true
+                }
+
+                override fun onEnded(event: DragAndDropEvent) {
+                    onHoverChanged(-1)
                 }
             }
         }
@@ -112,18 +105,12 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
 
     Column(modifier = modifier.fillMaxSize()) {
 
-        // --- Upper Container (ID = 0) ---
+        // --- TOP CONTAINER (ID = 0) ---
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(topBgColor)
-                .dragAndDropTarget(
-                    shouldStartDragAndDrop = { event ->
-                        event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
-                    },
-                    target = rememberDndTarget(containerId = 0) { active -> isTopTargetActive = active }
-                )
+                .background(Color.White)
         ) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
@@ -132,25 +119,41 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Grid 3x3
-                items(9) { index ->
-                    if (currentContainer == 0 && currentCellIndex == index) {
-                        DraggableSettingsIcon(onDragStarted = {})
-                    } else {
-                        Box(modifier = Modifier.size(50.dp))
+                items(12) { index ->
+                    val isHovered = hoveredTopCellIndex == index
+                    val cellBgColor by animateColorAsState(
+                        targetValue = if (isHovered) Color.LightGray.copy(alpha = 0.6f) else Color.Transparent,
+                        label = "TopCellBg"
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .background(cellBgColor, shape = RoundedCornerShape(8.dp))
+                            .border(
+                                width = if (isHovered) 2.dp else 0.dp,
+                                color = if (isHovered) Color.Gray else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .dragAndDropTarget(
+                                shouldStartDragAndDrop = { event ->
+                                    event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
+                                },
+                                target = rememberCellDndTarget(0, index) {
+                                    hoveredTopCellIndex = it
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (currentContainer == 0 && currentCellIndex == index) {
+                            DraggableSettingsIcon(onDragStarted = {})
+                        }
                     }
                 }
             }
-            if (currentContainer != 0) {
-                Text(
-                    text = "Перетащи сюда",
-                    color = Color.Gray,
-                    fontSize = 14.sp,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
         }
 
+        // Divider line between containers
         Spacer(
             modifier = Modifier
                 .fillMaxWidth()
@@ -158,18 +161,12 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
                 .background(Color.Gray)
         )
 
-        // --- Down container (ID = 1) ---
+        // --- BOTTOM CONTAINER (ID = 1) ---
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(bottomBgColor)
-                .dragAndDropTarget(
-                    shouldStartDragAndDrop = { event ->
-                        event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
-                    },
-                    target = rememberDndTarget(containerId = 1) { active -> isBottomTargetActive = active }
-                )
+                .background(Color.White)
         ) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
@@ -178,22 +175,37 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Grid 3x3
-                items(9) { index ->
-                    if (currentContainer == 1 && currentCellIndex == index) {
-                        DraggableSettingsIcon(onDragStarted = {})
-                    } else {
-                        Box(modifier = Modifier.size(50.dp))
+                items(12) { index ->
+                    val isHovered = hoveredBottomCellIndex == index
+                    val cellBgColor by animateColorAsState(
+                        targetValue = if (isHovered) Color.LightGray.copy(alpha = 0.6f) else Color.Transparent,
+                        label = "BottomCellBg"
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .background(cellBgColor, shape = RoundedCornerShape(8.dp))
+                            .border(
+                                width = if (isHovered) 2.dp else 0.dp,
+                                color = if (isHovered) Color.Gray else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .dragAndDropTarget(
+                                shouldStartDragAndDrop = { event ->
+                                    event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
+                                },
+                                target = rememberCellDndTarget(1, index) {
+                                    hoveredBottomCellIndex = it
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (currentContainer == 1 && currentCellIndex == index) {
+                            DraggableSettingsIcon(onDragStarted = {})
+                        }
                     }
                 }
-            }
-            if (currentContainer != 1) {
-                Text(
-                    text = "Перетащи сюда",
-                    color = Color.Gray,
-                    fontSize = 14.sp,
-                    modifier = Modifier.align(Alignment.Center)
-                )
             }
         }
     }
@@ -205,7 +217,7 @@ fun DraggableSettingsIcon(
     onDragStarted: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column (
+    Column(
         modifier = modifier
             .background(Color.White, shape = RoundedCornerShape(8.dp))
             .padding(8.dp)
