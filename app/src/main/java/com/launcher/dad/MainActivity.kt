@@ -9,7 +9,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +42,8 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.DragAndDropTransferData
 import androidx.compose.ui.draganddrop.mimeTypes
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,38 +68,47 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
     // Current grid cell index (0 to 8)
     var currentCellIndex by remember { mutableIntStateOf(0) }
 
-    // Stores the index of the cell currently being hovered over (-1 if none)
-    var hoveredTopCellIndex by remember { mutableIntStateOf(-1) }
-    var hoveredBottomCellIndex by remember { mutableIntStateOf(-1) }
+    // Flags to tracks where the user's finger is right now (exclusive highlight)
+    var activeHoveredContainer by remember { mutableIntStateOf(-1) } // -1 = none, 0 = top, 1 = bottom
 
-    // Factory function to create a unique DragAndDropTarget for each specific cell
+    // Highlighting colors: only lights up if activeHoveredContainer matches
+    val topContainerBgColor by animateColorAsState(
+        targetValue = if (activeHoveredContainer == 0) Color.LightGray.copy(alpha = 0.4f) else Color.White,
+        label = "TopContainerBg"
+    )
+    val bottomContainerBgColor by animateColorAsState(
+        targetValue = if (activeHoveredContainer == 1) Color.LightGray.copy(alpha = 0.4f) else Color.White,
+        label = "BottomContainerBg"
+    )
+
+    // Factory function to create a DragAndDropTarget for each cell
     @Composable
     fun rememberCellDndTarget(
         containerId: Int,
-        cellIndex: Int,
-        onHoverChanged: (Int) -> Unit
+        cellIndex: Int
     ): DragAndDropTarget {
         return remember(containerId, cellIndex) {
             object : DragAndDropTarget {
                 override fun onStarted(event: DragAndDropEvent) {}
 
                 override fun onEntered(event: DragAndDropEvent) {
-                    onHoverChanged(cellIndex) // Highlight this specific cell
+                    // Set current container as exclusively active, disabling others
+                    activeHoveredContainer = containerId
                 }
 
                 override fun onExited(event: DragAndDropEvent) {
-                    onHoverChanged(-1) // Clear highlight when leaving the cell area
+                    // Clear only if we are moving out entirely (handled cleanly via next container's onEntered)
                 }
 
                 override fun onDrop(event: DragAndDropEvent): Boolean {
                     currentContainer = containerId
                     currentCellIndex = cellIndex
-                    onHoverChanged(-1)
+                    activeHoveredContainer = -1
                     return true
                 }
 
                 override fun onEnded(event: DragAndDropEvent) {
-                    onHoverChanged(-1)
+                    activeHoveredContainer = -1 // Reset after drag finishes
                 }
             }
         }
@@ -110,7 +121,7 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Color.White)
+                .background(topContainerBgColor)
         ) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
@@ -119,34 +130,27 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                items(12) { index ->
-                    val isHovered = hoveredTopCellIndex == index
-                    val cellBgColor by animateColorAsState(
-                        targetValue = if (isHovered) Color.LightGray.copy(alpha = 0.6f) else Color.Transparent,
-                        label = "TopCellBg"
-                    )
-
+                items(9) { index ->
                     Box(
                         modifier = Modifier
-                            .size(96.dp)
-                            .background(cellBgColor, shape = RoundedCornerShape(8.dp))
-                            .border(
-                                width = if (isHovered) 2.dp else 0.dp,
-                                color = if (isHovered) Color.Gray else Color.Transparent,
-                                shape = RoundedCornerShape(8.dp)
-                            )
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .background(Color.Transparent)
+                            // Draw subtle L-shaped corners if this container is being hovered
+                            .drawCellCorners(show = activeHoveredContainer == 0)
                             .dragAndDropTarget(
                                 shouldStartDragAndDrop = { event ->
                                     event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
                                 },
-                                target = rememberCellDndTarget(0, index) {
-                                    hoveredTopCellIndex = it
-                                }
+                                target = rememberCellDndTarget(containerId = 0, cellIndex = index)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
                         if (currentContainer == 0 && currentCellIndex == index) {
-                            DraggableSettingsIcon(onDragStarted = {})
+                            DraggableSettingsIcon(onDragStarted = {
+                                // Assume we start hovering the container we are dragging from
+                                activeHoveredContainer = 0
+                            })
                         }
                     }
                 }
@@ -166,7 +170,7 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Color.White)
+                .background(bottomContainerBgColor)
         ) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
@@ -175,40 +179,111 @@ fun DragAndDropScreen(modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                items(12) { index ->
-                    val isHovered = hoveredBottomCellIndex == index
-                    val cellBgColor by animateColorAsState(
-                        targetValue = if (isHovered) Color.LightGray.copy(alpha = 0.6f) else Color.Transparent,
-                        label = "BottomCellBg"
-                    )
-
+                items(9) { index ->
                     Box(
                         modifier = Modifier
-                            .size(96.dp)
-                            .background(cellBgColor, shape = RoundedCornerShape(8.dp))
-                            .border(
-                                width = if (isHovered) 2.dp else 0.dp,
-                                color = if (isHovered) Color.Gray else Color.Transparent,
-                                shape = RoundedCornerShape(8.dp)
-                            )
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .background(Color.Transparent)
+                            // Draw subtle L-shaped corners if this container is being hovered
+                            .drawCellCorners(show = activeHoveredContainer == 1)
                             .dragAndDropTarget(
                                 shouldStartDragAndDrop = { event ->
                                     event.mimeTypes().contains(ClipDescription.MIMETYPE_TEXT_PLAIN)
                                 },
-                                target = rememberCellDndTarget(1, index) {
-                                    hoveredBottomCellIndex = it
-                                }
+                                target = rememberCellDndTarget(containerId = 1, cellIndex = index)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
                         if (currentContainer == 1 && currentCellIndex == index) {
-                            DraggableSettingsIcon(onDragStarted = {})
+                            DraggableSettingsIcon(onDragStarted = {
+                                // Assume we start hovering the container we are dragging from
+                                activeHoveredContainer = 1
+                            })
                         }
                     }
                 }
             }
         }
     }
+}
+
+// Custom modifier extension to draw subtle structural corners inside cells with custom inner padding
+fun Modifier.drawCellCorners(show: Boolean): Modifier = this.drawBehind {
+    if (!show) return@drawBehind
+
+    val cornerColor = Color.Gray.copy(alpha = 0.4f)
+    val strokeWidth = 1.5.dp.toPx()
+    val cornerLength = 12.dp.toPx() // Length of the L-shaped lines
+
+    // Convert 12 dp padding into pixels to offset the corner drawing bounds
+    val innerPadding = 12.dp.toPx()
+
+    // Calculate the drawing boundaries inside the cell
+    val left = innerPadding
+    val top = innerPadding
+    val right = size.width - innerPadding
+    val bottom = size.height - innerPadding
+
+    // 1. Top-Left Corner
+    drawLine(
+        color = cornerColor,
+        start = Offset(left, top),
+        end = Offset(left + cornerLength, top),
+        strokeWidth = strokeWidth
+    )
+
+    drawLine(
+        color = cornerColor,
+        start = Offset(left, top),
+        end = Offset(left, top + cornerLength),
+        strokeWidth = strokeWidth
+    )
+
+    // 2. Top-Right Corner
+    drawLine(
+        color = cornerColor,
+        start = Offset(right, top),
+        end = Offset(right - cornerLength, top),
+        strokeWidth = strokeWidth
+    )
+
+    drawLine(
+        color = cornerColor,
+        start = Offset(right, top),
+        end = Offset(right, top + cornerLength),
+        strokeWidth = strokeWidth
+    )
+
+    // 3. Bottom-Left Corner
+    drawLine(
+        color = cornerColor,
+        start = Offset(left, bottom),
+        end = Offset(left + cornerLength, bottom),
+        strokeWidth = strokeWidth
+    )
+
+    drawLine(
+        color = cornerColor,
+        start = Offset(left, bottom),
+        end = Offset(left, bottom - cornerLength),
+        strokeWidth = strokeWidth
+    )
+
+    // 4. Bottom-Right Corner
+    drawLine(
+        color = cornerColor,
+        start = Offset(right, bottom),
+        end = Offset(right - cornerLength, bottom),
+        strokeWidth = strokeWidth
+    )
+
+    drawLine(
+        color = cornerColor,
+        start = Offset(right, bottom),
+        end = Offset(right, bottom - cornerLength),
+        strokeWidth = strokeWidth
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
