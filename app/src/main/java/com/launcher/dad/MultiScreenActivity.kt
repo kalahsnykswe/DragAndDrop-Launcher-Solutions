@@ -81,21 +81,17 @@ data class ItemPosition(val page: Int, val container: Int, val cellIndex: Int)
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MultiScreenDragAndDrop(modifier: Modifier = Modifier) {
-
-//    // State to track dragging process
-//    var isDragging by remember { mutableStateOf(false) }
-
-    // 2 Screens available in the horizontal pager layout
+    // 2 Screens available: page 0 (dual container layout), page 1 (full-screen single grid layout)
     val pagerState = rememberPagerState(pageCount = { 2 })
     val coroutineScope = rememberCoroutineScope()
 
-    // Get screen width in pixels to accurately calculate the 20% edge swipe thresholds
+    // Get screen width in pixels to accurately calculate the 10% edge swipe thresholds
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
     val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
-    val edgeThresholdPx = screenWidthPx * 0.20f
+    val edgeThresholdPx = screenWidthPx * 0.1f
 
-    // Holds the items state mapped to their positions
+    // Holds the items state mapped to their positions across multiple pages and containers
     val itemsMap = remember {
         mutableStateMapOf<ItemPosition, DraggableItem>().apply {
             put(
@@ -120,49 +116,155 @@ fun MultiScreenDragAndDrop(modifier: Modifier = Modifier) {
     // Active drag tracking states
     var draggingItem by remember { mutableStateOf<DraggableItem?>(null) }
     var sourcePosition by remember { mutableStateOf<ItemPosition?>(null) }
-    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+
+    // FIX: Track the absolute, pure global finger position directly from pointer changes
+    var globalFingerPosition by remember { mutableStateOf(Offset.Zero) }
+    // Separate tracking offset to draw the overlay icon relative to its original spawning root Box
+    var dragOffsetForOverlay by remember { mutableStateOf(Offset.Zero) }
     var initialIconWindowPosition by remember { mutableStateOf(Offset.Zero) }
 
-    // Dictionary tracking real-time window coordinates of grid cells
+    // Dictionary tracking real-time window coordinates of grid cells across all pages
     val cellsCoordinates = remember { mutableStateMapOf<ItemPosition, LayoutCoordinates>() }
     var activeHoveredContainer by remember { mutableIntStateOf(-1) }
+    var isPage1Hovered by remember { mutableStateOf(false) }
 
-    // Helper function to resolve grid cell target under the finger global location
-    val findTargetCell: (Offset) -> ItemPosition? = { windowOffset ->
+    // FIX: Moved animated background highlights HERE (before they are used in lambdas)
+    val topBgColor by animateColorAsState(
+        targetValue = if (activeHoveredContainer == 0 && pagerState.currentPage == 0) Color.LightGray.copy(alpha = 0.4f) else Color.White,
+        label = "TopBg"
+    )
+    val bottomBgColor by animateColorAsState(
+        targetValue = if (activeHoveredContainer == 1 && pagerState.currentPage == 0) Color.LightGray.copy(alpha = 0.4f) else Color.White,
+        label = "BottomBg"
+    )
+    val page1BgColor by animateColorAsState(
+        targetValue = if (isPage1Hovered && pagerState.currentPage == 1) Color.LightGray.copy(alpha = 0.4f) else Color(0xFFE3F2FD),
+        label = "Page1Bg"
+    )
+
+    // Helper function to resolve grid cell target under the finger location for a SPECIFIC page
+    val findTargetCellForPage: (Offset, Int) -> ItemPosition? = { windowOffset, targetPage ->
         var match: ItemPosition? = null
         cellsCoordinates.forEach { (position, coords) ->
-            // Only evaluate lookups for cells belonging to the visually active viewpager screen
-            if (position.page == pagerState.currentPage && coords.isPositionInside(windowOffset)) {
+            if (position.page == targetPage && coords.isPositionInsideLocal(windowOffset)) {
                 match = position
             }
         }
         match
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        // --- HORIZONTAL PAGE VIEWER WRAPPER ---
+    // Shared drag logic reusable for any icon on any page
+    val handleOnDrag: (Offset) -> Unit = { fingerPos ->
+        // EDGE SWIPE DETECTION (10% zones check using true global screen coordinates)
+        if (fingerPos.x < edgeThresholdPx && pagerState.currentPage > 0 && !pagerState.isScrollInProgress) {
+            coroutineScope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+        } else if (fingerPos.x > (screenWidthPx - edgeThresholdPx) && pagerState.currentPage < pagerState.pageCount - 1 && !pagerState.isScrollInProgress) {
+            coroutineScope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+        }
+
+        // Real-time hover updates matching the local screen bounds accurately
+        val target = findTargetCellForPage(fingerPos, pagerState.currentPage)
+        if (target != null) {
+            if (target.page == 0) {
+                activeHoveredContainer = target.container
+                isPage1Hovered = false
+            } else if (target.page == 1) {
+                activeHoveredContainer = -1
+                isPage1Hovered = true
+            }
+        } else {
+            if (pagerState.currentPage == 0) {
+                isPage1Hovered = false
+            } else if (pagerState.currentPage == 1) {
+                activeHoveredContainer = -1
+                isPage1Hovered = true
+            }
+        }
+    }
+
+    // Shared drag end logic executed strictly when user lifts their finger up
+    val handleOnDragEnd: () -> Unit = {
+        // Execute lookup using the last tracked exact global finger position
+        val target = findTargetCellForPage(globalFingerPosition, pagerState.currentPage)
+
+        if (target != null && sourcePosition != null) {
+            val dynamicItem = itemsMap.remove(sourcePosition!!)
+            if (dynamicItem != null) {
+                itemsMap[target] = dynamicItem
+            }
+        }
+        // Reset everything safely
+        draggingItem = null
+        sourcePosition = null
+        dragOffsetForOverlay = Offset.Zero
+        activeHoveredContainer = -1
+        isPage1Hovered = false
+    }
+
+    // --- ROOT WRAPPER ---
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { startOffset ->
+                        val rootCoordinates = fallbackCopyOfLayoutCoordinates ?: return@detectDragGesturesAfterLongPress
+                        // Convert local touch to window coordinates on start using root container baseline
+                        val initialGlobalPoint = rootCoordinates.localToWindow(startOffset)
+                        globalFingerPosition = initialGlobalPoint
+
+                        var foundPosition: ItemPosition? = null
+                        cellsCoordinates.forEach { (pos, coords) ->
+                            if (pos.page == pagerState.currentPage && coords.isPositionInsideLocal(initialGlobalPoint)) {
+                                foundPosition = pos
+                            }
+                        }
+
+                        val itemToDrag = foundPosition?.let { itemsMap[it] }
+                        if (itemToDrag != null) {
+                            val coords = cellsCoordinates[foundPosition!!]
+                            if (coords != null) {
+                                initialIconWindowPosition = coords.positionInWindow()
+                                draggingItem = itemToDrag
+                                sourcePosition = foundPosition
+                                activeHoveredContainer = foundPosition!!.container
+                                isPage1Hovered = foundPosition!!.page == 1
+                            }
+                        }
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (draggingItem == null) return@detectDragGesturesAfterLongPress
+                        change.consume()
+
+                        dragOffsetForOverlay += dragAmount
+
+                        // FIX: Convert current local pointer position to window coordinates using root baseline
+                        val rootCoordinates = fallbackCopyOfLayoutCoordinates
+                        if (rootCoordinates != null) {
+                            globalFingerPosition = rootCoordinates.localToWindow(change.position)
+                        }
+
+                        handleOnDrag(globalFingerPosition)
+                    },
+                    onDragEnd = handleOnDragEnd,
+                    onDragCancel = handleOnDragEnd
+                )
+            }
+            // Capture reference layout coordinates of the root container wrapper safely
+            .onGloballyPositioned { fallbackCopyOfLayoutCoordinates = it }
+    ) {
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
-            userScrollEnabled = draggingItem == null // Lock swipe manual gestures while dragging items
+            userScrollEnabled = draggingItem == null // Block manual swipes during an item drift
         ) { pageIndex ->
 
-            val topBgColor by animateColorAsState(
-                targetValue = if (activeHoveredContainer == 0 && pagerState.currentPage == pageIndex) Color.LightGray.copy(alpha = 0.4f) else Color.White,
-                label = "TopBg"
-            )
-            val bottomBgColor by animateColorAsState(
-                targetValue = if (activeHoveredContainer == 1 && pagerState.currentPage == pageIndex) Color.LightGray.copy(alpha = 0.4f) else Color.White,
-                label = "BottomBg"
-            )
-
-            Column(modifier = Modifier.fillMaxSize()) {
-                // --- TOP CONTAINER (ID = 0) ---
+            if (pageIndex == 1) {
+                // --- PAGE 1: FULL SCREEN GRID CONTAINER ---
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .background(topBgColor)
+                        .fillMaxSize()
+                        .background(page1BgColor)
                 ) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
@@ -171,17 +273,14 @@ fun MultiScreenDragAndDrop(modifier: Modifier = Modifier) {
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        items(9) { index ->
-                            val cellPos = ItemPosition(pageIndex, 0, index)
-
-                            // FIX: Individual state for each cell slot to track its icon coordinates locally
-                            var localStaticPosition by remember { mutableStateOf(Offset.Zero) }
+                        items(15) { index ->
+                            val cellPos = ItemPosition(pageIndex, container = 0, cellIndex = index)
 
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(1f)
-                                    .drawCellCorners(show = activeHoveredContainer == 0 && pagerState.currentPage == pageIndex)
+                                    .drawCellCorners(show = isPage1Hovered && pagerState.currentPage == pageIndex)
                                     .onGloballyPositioned { cellsCoordinates[cellPos] = it },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -190,167 +289,95 @@ fun MultiScreenDragAndDrop(modifier: Modifier = Modifier) {
                                     val isThisItemDragging = draggingItem?.id == item.id
                                     BaseDraggableIcon(
                                         item = item,
-                                        modifier = Modifier
-                                            .alpha(if (isThisItemDragging) 0f else 1f)
-                                            .onGloballyPositioned {
-                                                // Save the coordinates locally for this specific instance only
-                                                if (!isThisItemDragging) {
-                                                    localStaticPosition = it.positionInWindow()
-                                                }
-                                            }
-                                            .pointerInput(item.id) {
-                                                detectDragGesturesAfterLongPress(
-                                                    onDragStart = {
-                                                        // Capture the correct local coordinates at the exact moment drag initiates
-                                                        initialIconWindowPosition = localStaticPosition
-                                                        draggingItem = item
-                                                        sourcePosition = cellPos
-                                                        activeHoveredContainer = 0
-                                                    },
-                                                    onDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        dragOffset += dragAmount
-
-                                                        val fingerPos = initialIconWindowPosition + dragOffset
-
-                                                        // EDGE SWIPE DETECTION (7% zones check)
-                                                        if (fingerPos.x < edgeThresholdPx && pagerState.currentPage > 0 && !pagerState.isScrollInProgress) {
-                                                            coroutineScope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                                                        } else if (fingerPos.x > (screenWidthPx - edgeThresholdPx) && pagerState.currentPage < pagerState.pageCount - 1 && !pagerState.isScrollInProgress) {
-                                                            coroutineScope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                                                        }
-
-                                                        val target = findTargetCell(fingerPos)
-                                                        if (target != null) {
-                                                            activeHoveredContainer = target.container
-                                                        }
-                                                    },
-                                                    onDragEnd = {
-                                                        val fingerPos = initialIconWindowPosition + dragOffset
-                                                        val target = findTargetCell(fingerPos)
-                                                        if (target != null && sourcePosition != null) {
-                                                            val dynamicItem = itemsMap.remove(sourcePosition!!)
-                                                            if (dynamicItem != null) {
-                                                                itemsMap[target] = dynamicItem
-                                                            }
-                                                        }
-                                                        draggingItem = null
-                                                        sourcePosition = null
-                                                        dragOffset = Offset.Zero
-                                                        activeHoveredContainer = -1
-                                                    },
-                                                    onDragCancel = {
-                                                        draggingItem = null
-                                                        sourcePosition = null
-                                                        dragOffset = Offset.Zero
-                                                        activeHoveredContainer = -1
-                                                    }
-                                                )
-                                            }
+                                        modifier = Modifier.alpha(if (isThisItemDragging) 0f else 1f)
                                     )
                                 }
                             }
                         }
                     }
                 }
-
-                // Divider line between layout splits
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(Color.Gray)
-                )
-
-                // --- BOTTOM CONTAINER (ID = 1) ---
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .background(bottomBgColor)
-                ) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+            } else {
+                // --- PAGE 0: TWO-CONTAINER DRAG AND DROP SCREEN ---
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // --- TOP CONTAINER (ID = 0) ---
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(topBgColor)
                     ) {
-                        items(9) { index ->
-                            val cellPos = ItemPosition(pageIndex, 1, index)
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            items(9) { index ->
+                                val cellPos = ItemPosition(pageIndex, container = 0, cellIndex = index)
 
-                            // FIX: Individual state for each cell slot to track its icon coordinates locally
-                            var localStaticPosition by remember { mutableStateOf(Offset.Zero) }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .drawCellCorners(show = activeHoveredContainer == 0 && pagerState.currentPage == pageIndex)
+                                        .onGloballyPositioned { cellsCoordinates[cellPos] = it },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val item = itemsMap[cellPos]
+                                    if (item != null) {
+                                        val isThisItemDragging = draggingItem?.id == item.id
+                                        BaseDraggableIcon(
+                                            item = item,
+                                            modifier = Modifier.alpha(if (isThisItemDragging) 0f else 1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .drawCellCorners(show = activeHoveredContainer == 1 && pagerState.currentPage == pageIndex)
-                                    .onGloballyPositioned { cellsCoordinates[cellPos] = it },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val item = itemsMap[cellPos]
-                                if (item != null) {
-                                    val isThisItemDragging = draggingItem?.id == item.id
-                                    BaseDraggableIcon(
-                                        item = item,
-                                        modifier = Modifier
-                                            .alpha(if (isThisItemDragging) 0f else 1f)
-                                            .onGloballyPositioned {
-                                                if (!isThisItemDragging) {
-                                                    localStaticPosition = it.positionInWindow()
-                                                }
-                                            }
-                                            .pointerInput(item.id) {
-                                                detectDragGesturesAfterLongPress(
-                                                    onDragStart = {
-                                                        initialIconWindowPosition = localStaticPosition
-                                                        draggingItem = item
-                                                        sourcePosition = cellPos
-                                                        activeHoveredContainer = 1
-                                                    },
-                                                    onDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        dragOffset += dragAmount
+                    // Divider line between splits
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(Color.Gray)
+                    )
 
-                                                        val fingerPos = initialIconWindowPosition + dragOffset
+                    // --- BOTTOM CONTAINER (ID = 1) ---
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(bottomBgColor)
+                    ) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            items(9) { index ->
+                                val cellPos = ItemPosition(pageIndex, container = 1, cellIndex = index)
 
-                                                        // EDGE SWIPE DETECTION (7% zones check)
-                                                        if (fingerPos.x < edgeThresholdPx && pagerState.currentPage > 0 && !pagerState.isScrollInProgress) {
-                                                            coroutineScope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                                                        } else if (fingerPos.x > (screenWidthPx - edgeThresholdPx) && pagerState.currentPage < pagerState.pageCount - 1 && !pagerState.isScrollInProgress) {
-                                                            coroutineScope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                                                        }
-
-                                                        val target = findTargetCell(fingerPos)
-                                                        if (target != null) {
-                                                            activeHoveredContainer = target.container
-                                                        }
-                                                    },
-                                                    onDragEnd = {
-                                                        val fingerPos = initialIconWindowPosition + dragOffset
-                                                        val target = findTargetCell(fingerPos)
-                                                        if (target != null && sourcePosition != null) {
-                                                            val dynamicItem = itemsMap.remove(sourcePosition!!)
-                                                            if (dynamicItem != null) {
-                                                                itemsMap[target] = dynamicItem
-                                                            }
-                                                        }
-                                                        draggingItem = null
-                                                        sourcePosition = null
-                                                        dragOffset = Offset.Zero
-                                                        activeHoveredContainer = -1
-                                                    },
-                                                    onDragCancel = {
-                                                        draggingItem = null
-                                                        sourcePosition = null
-                                                        dragOffset = Offset.Zero
-                                                        activeHoveredContainer = -1
-                                                    }
-                                                )
-                                            }
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .drawCellCorners(show = activeHoveredContainer == 1 && pagerState.currentPage == pageIndex)
+                                        .onGloballyPositioned { cellsCoordinates[cellPos] = it },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    val item = itemsMap[cellPos]
+                                    if (item != null) {
+                                        val isThisItemDragging = draggingItem?.id == item.id
+                                        BaseDraggableIcon(
+                                            item = item,
+                                            modifier = Modifier.alpha(if (isThisItemDragging) 0f else 1f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -365,8 +392,8 @@ fun MultiScreenDragAndDrop(modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            x = (initialIconWindowPosition.x + dragOffset.x).roundToInt(),
-                            y = (initialIconWindowPosition.y + dragOffset.y).roundToInt()
+                            x = (initialIconWindowPosition.x + dragOffsetForOverlay.x).roundToInt(),
+                            y = (initialIconWindowPosition.y + dragOffsetForOverlay.y).roundToInt()
                         )
                     }
             ) {
@@ -375,6 +402,21 @@ fun MultiScreenDragAndDrop(modifier: Modifier = Modifier) {
         }
     }
 }
+
+// Global reference storage to seamlessly resolve initial screen click bounding boxes
+private var fallbackCopyOfLayoutCoordinates: LayoutCoordinates? = null
+
+// Robust coordinates lookup using the pure system localOffset mapping pipeline
+fun LayoutCoordinates.isPositionInsideLocal(windowOffset: Offset): Boolean {
+    if (!this.isAttached) return false
+    val localOffset = this.windowToLocal(windowOffset)
+    val size = this.size
+    return localOffset.x >= 0f &&
+            localOffset.x <= size.width.toFloat() &&
+            localOffset.y >= 0f &&
+            localOffset.y <= size.height.toFloat()
+}
+
 @Composable
 fun BaseDraggableIcon(item: DraggableItem, modifier: Modifier = Modifier) {
     Column(
